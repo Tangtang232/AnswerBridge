@@ -1,6 +1,7 @@
 const {contextBridge,ipcRenderer}=require('electron');
 contextBridge.exposeInMainWorld('answerWindow',{
   onUpdate:fn=>{const handler=(_event,data)=>fn(data);ipcRenderer.on('answer:update',handler);return()=>ipcRenderer.removeListener('answer:update',handler);},
+  onCaptureStatus:fn=>{ipcRenderer.on('answer:capture-status',(_event,text)=>fn(text));},
   setOpacity:value=>ipcRenderer.send('answer:opacity',value),
   getRealtimeConfig:()=>ipcRenderer.invoke('realtime:config'),
   openRealtimeSettings:()=>ipcRenderer.invoke('realtime:open-settings'),

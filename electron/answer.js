@@ -2,6 +2,11 @@ const byId = id => document.getElementById(id);
 const historyPanel = byId('history');
 const scrollPanel = byId('history-scroll');
 const latest = byId('jump-latest');
+window.answerWindow.onCaptureStatus(text => {
+  const status = byId('capture-status');
+  status.textContent = text;
+  status.hidden = !text;
+});
 const cards = new Map();
 const statusNames = {
   listening: '正在识别',
@@ -43,7 +48,10 @@ function renderEntry(entry) {
     cards.set(entry.id, parts);
     historyPanel.append(card);
   }
-  const meta = [entry.source, statusNames[entry.status]];
+  const time = Number.isFinite(entry.createdAt) ? new Date(entry.createdAt).toLocaleString('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
+  }) : '';
+  const meta = [time, entry.source, statusNames[entry.status]];
   if (Number.isFinite(entry.firstTextMs)) meta.push('首字 ' + (entry.firstTextMs / 1000).toFixed(2) + ' 秒');
   parts.meta.textContent = meta.filter(Boolean).join(' · ');
   parts.question.textContent = entry.question;

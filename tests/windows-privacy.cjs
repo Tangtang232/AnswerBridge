@@ -1,0 +1,32 @@
+const { app, BrowserWindow } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const results = path.resolve(process.argv[2]);
+fs.mkdirSync(results, { recursive: true });
+app.setPath('userData', path.join(results, 'profile'));
+const archive = process.argv[3] && path.resolve(process.argv[3]);
+const { installWindowPrivacy } = require(archive ? path.join(archive, 'electron/window-privacy.cjs') : '../electron/window-privacy.cjs');
+const reader = require(archive ? path.join(archive, 'electron/native/affinity-native.win32-x64-msvc.node') : '../electron/native/affinity-native.win32-x64-msvc.node');
+let win, stop;
+const errors = [];
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+app.whenReady().then(async () => {
+  stop = installWindowPrivacy(app, { onError: error => errors.push(error.message), intervalMs: 100 });
+  win = new BrowserWindow({ show: false, x: -26000, y: -26000, width: 300, height: 200, skipTaskbar: true, focusable: false });
+  await win.loadURL('data:text/html,<title>AnswerBridge privacy fixture</title><body>fixture</body>');
+  win.showInactive();
+  const hwnd = '0x' + win.getNativeWindowHandle().readBigUInt64LE().toString(16);
+  assert.equal(reader.getWindowAffinity(hwnd), 17, JSON.stringify(errors));
+  await reader.removeWindowsDetailed([hwnd], false);
+  assert.equal(reader.getWindowAffinity(hwnd), 0);
+  assert.equal(win.isContentProtected(), true, 'Electron cached state must differ from the cleared Win32 flag');
+  for (let i = 0; i < 100 && reader.getWindowAffinity(hwnd) !== 17; i++) await delay(20);
+  assert.equal(reader.getWindowAffinity(hwnd), 17, JSON.stringify(errors));
+  assert.deepEqual(errors, []);
+  fs.writeFileSync(path.join(results, 'result.json'), JSON.stringify({ passed: true, ownWindowOnly: true, electronCachedStateMismatchReproduced: true, realWin32FlagRestored: true }, null, 2));
+  stop(); win.destroy(); app.quit();
+}).catch(error => {
+  fs.writeFileSync(path.join(results, 'error.txt'), error.stack || String(error));
+  stop?.(); if (win && !win.isDestroyed()) win.destroy(); app.exit(1);
+});

@@ -110,6 +110,8 @@ body {
 .input-grid .capture-button:hover:enabled { border-color: #81ac91; background: var(--green-light); }
 .input-grid .capture-button kbd { background: #fff; color: var(--green-dark); border: 1px solid var(--line); }
 .input-grid .setup-tip { margin: 7px 0 0; }
+.input-grid .capture-screen-picker { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.capture-screen-picker select { min-width: 0; flex: 1; margin: 0; }
 .input-grid .composer { display: flex; flex-direction: column; }
 .input-grid .composer textarea {
   flex: 1;
@@ -214,3 +216,15 @@ body {
   .app .workspace-toolbar { padding: 16px; }
   .workspace-toolbar h1 { font-size: 23px; }
 }
+.session-history { margin-top: 12px; min-width: 0; }
+.session-scroll { max-height: min(68vh, 820px); min-height: 180px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 2px 8px 8px 2px; scroll-padding: 12px; }
+.session-scroll:focus-visible { outline: 2px solid #258960; outline-offset: 3px; border-radius: 10px; }
+.session-date { position: sticky; top: 0; z-index: 1; color: #506662; font-size: 12px; font-weight: 600; padding: 9px 4px; background: #edf4efed; backdrop-filter: blur(6px); }
+.session-images { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 9px; margin: 10px 0 16px; }
+.session-images .session-image { display: block; min-width: 0; padding: 0; background: #f4f8f5; border: 1px solid #dce6df; border-radius: 9px; overflow: hidden; cursor: zoom-in; }
+.session-image img { display: block; width: 100%; max-height: 300px; object-fit: contain; }
+.session-images.expanded { grid-template-columns: minmax(0, 1fr); }
+.session-images.expanded .session-image { cursor: zoom-out; }
+.session-images.expanded img { max-height: none; }
+.session-images small { grid-column: 1 / -1; color: #506662; font-size: 11px; }
+.session-more { text-align: center; padding: 15px; color: #506662; font-size: 12px; }

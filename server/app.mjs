@@ -29,10 +29,10 @@ function contextHistory(session, current, turns) {
   return picked;
 }
 
-export async function createService({ config = loadConfig(), webDir = path.resolve('dist'), host = '0.0.0.0', modelAnswer = answer, captureScreen } = {}) {
+export async function createService({ config = loadConfig(), webDir = path.resolve('dist'), host = '0.0.0.0', modelAnswer = answer, captureScreen, onTask, onRecordError = () => {} } = {}) {
   const app = express(), server = http.createServer(app);
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1_000_000 });
-  const desktopToken = secret(), sessions = new Map(), retryImages = new Map(); let port, remoteCapturePending = false;
+  const desktopToken = secret(), sessions = new Map(), retryImages = new Map(), drains = new Set(); let port, remoteCapturePending = false, shuttingDown = false;
   function forgetRetry(id) { const entry=retryImages.get(id); if(entry){clearTimeout(entry.timer);retryImages.delete(id);} }
   function rememberRetry(task, sessionId) {
     while(retryImages.size>=5) forgetRetry(retryImages.keys().next().value);
@@ -51,6 +51,13 @@ export async function createService({ config = loadConfig(), webDir = path.resol
   const owner = (req, _res, next) => equal(req.headers.authorization?.replace(/^Bearer /, ''), desktopToken) ? next() : next(failure('未授权', 401));
   const getSession = id => { const session = sessions.get(id); if (!session) throw failure('会话不存在，请重新扫码', 404); return session; };
   const announce = (s, event) => { for (const ws of s.clients) send(ws, event); };
+  function recordTask(task, images) {
+    try { onTask?.(publicTask(task), images); } catch (error) { onRecordError(error); }
+  }
+  function publishTask(s, task, includeImages = false) {
+    recordTask(task, includeImages ? (task.images || (task.image ? [task.image] : [])) : undefined);
+    announce(s, { type: 'task', task: publicTask(task) });
+  }
   const visionReady = () => resolveModel(config, config.defaultProvider, true).ready;
   const snapshot = s => ({ type: 'snapshot', sessionId: s.id, visionReady: visionReady(), paired: !!s.viewerToken, phoneOnline: [...s.clients].some(w => w.role === 'phone' && w.readyState === WebSocket.OPEN), tasks: s.tasks.map(publicTask) });
   const allowedBases = () => [ `http://127.0.0.1:${port}`, `http://localhost:${port}`, ...networkUrls(port).map(x => x.url), ...(config.publicBase ? [config.publicBase] : []) ];
@@ -62,6 +69,7 @@ export async function createService({ config = loadConfig(), webDir = path.resol
     return { sessionId: s.id, url, expires: s.pair.expires, qr: await QRCode.toDataURL(url, { width: 260, margin: 2, color: { dark: '#142540', light: '#ffffff' } }) };
   }
   function enqueue(s, body) {
+    if (shuttingDown) throw failure('程序正在退出，请稍后重试', 503);
     const question = typeof body.question === 'string' ? body.question.trim() : '';
     const images = body.images === undefined ? (body.image ? [body.image] : []) : body.images;
     if (!Array.isArray(images) || images.length > 6 || images.some(image => typeof image !== 'string' || image.length > 8_000_000 || !/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(image)) || images.reduce((total, image) => total + image.length, 0) > 24_000_000) throw failure('最多提交 6 张截图，单张不超过 6 MB，总大小不超过 18 MB');
@@ -76,23 +84,24 @@ export async function createService({ config = loadConfig(), webDir = path.resol
     task.conversationId=s.id;
     s.tasks.push(task);
     if (s.tasks.length > 100) s.tasks.splice(0, s.tasks.length - 100);
-    announce(s, { type: 'task', task: publicTask(task) });
-    void drain(s); return publicTask(task);
+    publishTask(s, task, true);
+    const run = drain(s); drains.add(run); run.then(() => drains.delete(run), () => drains.delete(run));
+    return publicTask(task);
   }
   async function drain(s) {
     if (s.running) return; s.running = true;
     try {
       for (let task; (task = s.tasks.find(t => t.status === 'queued'));) {
         task.status = 'generating'; task.controller = new AbortController();
-        announce(s, { type: 'task', task: publicTask(task) });
+        publishTask(s, task);
         try {
           const history = contextHistory(s, task, config.contextTurns);
           for await (const delta of modelAnswer(config, task, history, task.controller.signal)) {
-            task.answer += delta; announce(s, { type: 'delta', taskId: task.id, delta });
+            task.answer += delta; recordTask(task); announce(s, { type: 'delta', taskId: task.id, delta });
           }
           task.status = 'done';
         } catch (error) { task.status = 'error'; task.error = error.name === 'AbortError' ? '任务已取消' : error.message; if(task.hasImage && error.name!=='AbortError') rememberRetry(task,s.id); }
-        finally { task.image = null; task.images = null; delete task.controller; task.finishedAt = Date.now(); announce(s, { type: 'task', task: publicTask(task) }); }
+        finally { task.image = null; task.images = null; delete task.controller; task.finishedAt = Date.now(); publishTask(s, task); }
       }
     } finally { s.running = false; }
   }
@@ -202,8 +211,16 @@ export async function createService({ config = loadConfig(), webDir = path.resol
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(config.port, host, resolve); });
   port = server.address().port;
   return { app, server, sessions, config, desktopToken, port, baseUrl: `http://127.0.0.1:${port}`, notifySettings(){for(const s of sessions.values())announce(s,{type:'config',visionReady:visionReady()});}, async close() {
+    shuttingDown = true;
     clearInterval(heartbeat);
-    for (const s of sessions.values()) for (const task of s.tasks) task.controller?.abort();
+    for (const s of sessions.values()) for (const task of s.tasks) {
+      if (task.status === 'queued') {
+        task.status = 'error'; task.error = '任务已取消'; task.finishedAt = Date.now(); task.image = null; task.images = null;
+        publishTask(s, task);
+      }
+      task.controller?.abort();
+    }
+    await Promise.allSettled([...drains]);
     for (const ws of sockets.clients) ws.terminate();
     await new Promise(resolve => sockets.close(resolve));
     server.closeIdleConnections(); await new Promise(resolve => server.close(resolve));

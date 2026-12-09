@@ -4,16 +4,35 @@ const MAX_HISTORY = 100;
 const desktopStatuses = new Set(['queued', 'generating', 'done', 'error']);
 
 class AnswerHistory {
-  constructor(publish) {
+  constructor(publish, { now = Date.now } = {}) {
     this.publish = publish;
     this.entries = new Map();
+    this.now = now;
+    this.store = null;
+  }
+
+  async attachStore(store) {
+    this.store = store;
+    await store.initialize();
+    const saved = await store.recent(MAX_HISTORY);
+    for (const entry of saved) {
+      this.entries.set(entry.id, entry);
+      if (['queued', 'generating', 'listening'].includes(entry.status)) this.update({ ...entry, status: 'interrupted' });
+    }
+    await store.flush();
   }
 
   snapshot() {
-    return [...this.entries.values()];
+    return [...this.entries.values()].sort((a, b) => a.createdAt - b.createdAt);
   }
 
-  update(entry) {
+  update(entry, images) {
+    const old = this.entries.get(entry.id);
+    const now = this.now();
+    const createdAt = old?.createdAt || (Number.isSafeInteger(entry.createdAt) && entry.createdAt > 0 ? entry.createdAt : now);
+    const terminal = ['done', 'error', 'interrupted'].includes(entry.status);
+    entry = { ...entry, createdAt, updatedAt: now,
+      completedAt: terminal ? (entry.completedAt || (old?.status === entry.status && old.completedAt) || now) : null };
     this.entries.set(entry.id, entry);
     const removed = [];
     if (this.entries.size > MAX_HISTORY) {
@@ -21,19 +40,26 @@ class AnswerHistory {
       this.entries.delete(oldest);
       removed.push(oldest);
     }
+    this.store?.upsert(entry, images);
     this.publish({ entry, removed });
   }
 
-  addDesktop(task) {
+  addDesktop(task, images) {
     if (!task || typeof task.id !== 'string' || !desktopStatuses.has(task.status)) return;
     this.update({
       id: 'task:' + task.id.slice(0, 100),
-      source: task.source === 'screenshot' ? '截图' : '文字',
-      status: task.status,
+      source: task.source === 'screenshot' ? '截图' : task.source === 'voice' ? '语音' : '文字',
+      createdAt: task.createdAt,
+      completedAt: task.finishedAt,
+      provider: task.provider,
+      model: task.model,
+      conversationId: task.conversationId,
+      imageCount: task.imageCount || (task.hasImage ? 1 : 0),
+      status: task.status === 'error' && task.error === '任务已取消' ? 'interrupted' : task.status,
       question: typeof task.question === 'string' ? task.question.slice(0, 10000) : '',
       answer: typeof task.answer === 'string' ? task.answer.slice(0, 100000) : '',
       error: typeof task.error === 'string' ? task.error.slice(0, 1000) : ''
-    });
+    }, images);
   }
 }
 
@@ -47,7 +73,7 @@ class VoiceTurns {
   }
 
   newTurn() {
-    return { id: 'voice:' + randomUUID(), source: '实时语音', question: '', answer: '' };
+    return { id: 'voice:' + randomUUID(), source: '实时语音', question: '', answer: '', createdAt: this.history.now() };
   }
 
   save(turn, status, error = '') {

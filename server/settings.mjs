@@ -11,7 +11,7 @@ export function baseUrl(value) {
   return url.href.replace(/\/$/, '');
 }
 export function viewSettings(c) {
-  return { defaultProvider:c.defaultProvider, screenProtection:c.screenProtection !== false, visionMode:c.visionMode || 'shared', visionProvider:c.visionProvider, visionModel:c.visionModel, contextTurns:c.contextTurns ?? 6,
+  return { defaultProvider:c.defaultProvider, screenProtection:true, strongCapture:true, visionMode:c.visionMode || 'shared', visionProvider:c.visionProvider, visionModel:c.visionModel, contextTurns:c.contextTurns ?? 6,
     providers:Object.fromEntries(Object.entries(c.providers).map(([id,p])=>[id,{base:p.base,model:p.model,protocol:p.protocol||'chat',hasKey:!!p.key,modelsUrl:p.modelsUrl||''}])),
     skills:(c.skills||[]).map(({content,...s})=>({...s,characters:content.length,referenceCount:s.references?.length||0})),
     realtime:{hasKey:!!c.realtime?.key,inputLabel:c.realtime?.inputLabel||'CABLE Output (VB-Audio Virtual Cable)',outputLabel:c.realtime?.outputLabel||'',prompt:c.realtime?.prompt||'',skillId:c.realtime?.skillId||'',skillMaxCharacters:REALTIME_SKILL_MAX_CHARS} };
@@ -32,7 +32,9 @@ export function mergeSettings(current, draft) {
   const c=structuredClone(current);
   if(!Object.hasOwn(PROVIDERS,draft.defaultProvider)||!Object.hasOwn(PROVIDERS,draft.visionProvider))throw Error('服务商无效');
   c.defaultProvider=draft.defaultProvider;c.visionMode=draft.visionMode === 'custom' ? 'custom' : 'shared';c.visionProvider=draft.visionProvider;c.visionModel=String(draft.visionModel||'').trim();
-  if(draft.screenProtection!==undefined){if(typeof draft.screenProtection!=='boolean')throw Error('共享屏幕保护设置无效');c.screenProtection=draft.screenProtection;}
+  if(draft.screenProtection!==undefined && typeof draft.screenProtection!=='boolean')throw Error('共享屏幕保护设置无效');
+  if(draft.strongCapture!==undefined && typeof draft.strongCapture!=='boolean')throw Error('强力截图设置无效');
+  c.screenProtection=true; c.strongCapture=true;
   if(draft.contextTurns!==undefined){
     const turns=Number(draft.contextTurns);
     if(!Number.isInteger(turns)||turns<0||turns>20)throw Error('上下文轮数必须是 0 到 20 的整数');

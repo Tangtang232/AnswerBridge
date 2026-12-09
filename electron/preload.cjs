@@ -9,8 +9,11 @@ window.addEventListener('DOMContentLoaded', () => {
 contextBridge.exposeInMainWorld('desktop', {
   getInfo: () => ipcRenderer.invoke('desktop:info'),
   capture: kind => ipcRenderer.invoke('desktop:capture', kind),
+  setCaptureDisplay: id => ipcRenderer.invoke('desktop:capture-display', id),
   openAnswerWindow: () => ipcRenderer.invoke('answer:open'),
-  publishAnswer: data => ipcRenderer.send('answer:publish',data),
+  sessionRecords: options => ipcRenderer.invoke('records:session', options),
+  recordImage: options => ipcRenderer.invoke('records:image', options),
+  onRecordsChanged: fn => listen('records:changed', fn),
   setShortcuts: value => ipcRenderer.invoke('desktop:shortcuts', value),
   openSettings: () => ipcRenderer.invoke('desktop:settings'),
   getSettings: () => ipcRenderer.invoke('settings:get'),
@@ -22,6 +25,7 @@ contextBridge.exposeInMainWorld('desktop', {
   refreshSkill: id => ipcRenderer.invoke('settings:refresh-skill',id),
   importSkills: (kind, scope) => ipcRenderer.invoke('settings:skills',kind,scope),
   onCapture: fn => listen('capture:ready', fn),
+  onCaptureScreens: fn => listen('desktop:capture-screens', fn),
   onError: fn => listen('app:error', fn),
   onRealtimeSettings: fn => listen('settings:open-realtime', fn)
 });

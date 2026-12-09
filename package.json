@@ -16,6 +16,8 @@
   "dependencies": {
     "dotenv": "^16.6.1",
     "express": "^5.1.0",
+    "koffi": "2.16.1",
+    "node-screenshots": "0.2.8",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -50,7 +52,14 @@
       "target": "dir",
       "signAndEditExecutable": false
     },
-    "npmRebuild": false
+    "npmRebuild": false,
+    "asarUnpack": [
+      "electron/capture-worker.cjs",
+      "electron/capture-native.cjs",
+      "electron/capture-geometry.cjs",
+      "electron/native/**",
+      "node_modules/node-screenshots*/**"
+    ]
   },
   "description": "Desktop audio and screenshot assistant with paired mobile answers",
   "author": "AnswerBridge"

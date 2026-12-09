@@ -1,7 +1,18 @@
 node_modules/
 dist/
 release/
-.env
-.env.local
+.env*
+!.env.example
 test-results/
 *.log
+
+# Local account data, Q&A archives and personal Skills
+答题记录/
+settings.enc*
+shortcuts.json
+capture-recovery.json*
+语音面试-SKILL.md
+
+# Optional third-party add-on stays local; no redistribution license supplied
+electron/native/*.node
+electron/native/PROVENANCE.txt

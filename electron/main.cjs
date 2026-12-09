@@ -3,7 +3,14 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { AnswerHistory, VoiceTurns } = require('./answer-history.cjs');
+const { AnswerRecordStore } = require('./answer-record-store.cjs');
+let recordStore;
 const { selectDevices } = require('./realtime-setup.cjs');
+const { readScreenFrame, targetDisplay } = require('./screen-frame.cjs');
+const { createNativeClient, createEnhancedCapture } = require('./enhanced-capture.cjs');
+const { installWindowPrivacy, installCloseToTray } = require('./window-privacy.cjs');
+const stopWindowPrivacy = installWindowPrivacy(app, { onError: reportError });
+let enhancedCapture;
 let window, service, overlay, selection, answerWindow, capturing = false, closing = false, editingInput = false;
 let quitRequested = false;
 let realtimeVoice = null;
@@ -13,9 +20,9 @@ const answerHistory = new AnswerHistory(sendAnswerUpdate);
 let voiceTurns;
 let shortcuts = { full: 'Ctrl', region: 'Alt+D' };
 let shortcutStatus = {};
+const answerShortcut = 'Alt+Shift+A';
 let keyboardHook,ctrlTap,settingsTools,modelTest,resolveModel;
 if(process.env.ANSWERBRIDGE_PROFILE)app.setPath('userData',process.env.ANSWERBRIDGE_PROFILE);
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const trusted = sender => sender === window?.webContents;
 const verify = event => { if (!trusted(event.sender) || event.senderFrame !== window.webContents.mainFrame) throw new Error('未授权的桌面调用'); };
 function registerShortcuts(next = shortcuts) {
@@ -23,32 +30,15 @@ function registerShortcuts(next = shortcuts) {
   globalShortcut.unregisterAll(); shortcuts = next;
   for (const kind of ['full','region']) {
     if(kind==='full'&&shortcuts.full==='Ctrl'){shortcutStatus.full=!!keyboardHook;continue;}
-    try { shortcutStatus[kind] = globalShortcut.register(shortcuts[kind], () => capture(kind).catch(reportError)); }
+    try { shortcutStatus[kind] = globalShortcut.register(shortcuts[kind], () => capture(kind).catch(reportCaptureError)); }
     catch { shortcutStatus[kind] = false; }
   }
+  try {
+    shortcutStatus.answer = globalShortcut.register(answerShortcut, () => {
+      void openAnswerWindow({ followCursor: true }).catch(reportError);
+    });
+  } catch { shortcutStatus.answer = false; }
   return { shortcuts, status: shortcutStatus };
-}
-function installCloseChoice(target) {
-  let promptOpen = false;
-  target.on('close', async event => {
-    if (quitRequested || closing) return;
-    event.preventDefault();
-    if (promptOpen) return;
-    promptOpen = true;
-    try {
-      const response = await showCloseChoice(target);
-      if (target.isDestroyed() || quitRequested || closing) return;
-      if (response === 0) {
-        if (tray) target.hide();
-        else target.minimize();
-      }
-      else if (response === 1) app.quit();
-    } catch (error) {
-      if (!target.isDestroyed()) reportError(error);
-    } finally {
-      promptOpen = false;
-    }
-  });
 }
 function showMainWindow() {
   if (!window || window.isDestroyed()) return;
@@ -78,17 +68,6 @@ async function installTray(target) {
   }
 }
 
-function showCloseChoice(target) {
-  return new Promise((resolve,reject)=>{
-    const child=new BrowserWindow({parent:target,modal:true,show:false,width:460,height:270,resizable:false,minimizable:false,maximizable:false,backgroundColor:'#ffffff',title:'关闭答桥',webPreferences:{preload:path.join(__dirname,'close-choice-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
-    child.setContentProtection(service?.config?.screenProtection !== false);child.setMenuBarVisibility(false);child.webContents.setWindowOpenHandler(()=>({action:'deny'}));child.webContents.on('will-navigate',event=>event.preventDefault());
-    let settled=false;
-    const finish=choice=>{if(settled)return;settled=true;ipcMain.removeListener('close-choice:select',select);resolve(choice);if(!child.isDestroyed())child.destroy();};
-    const select=(event,choice)=>{if(event.sender!==child.webContents||event.senderFrame!==child.webContents.mainFrame||![0,1,2].includes(choice))return;finish(choice);};
-    ipcMain.on('close-choice:select',select);child.on('closed',()=>finish(2));
-    child.loadFile(path.join(__dirname,'close-choice.html')).then(()=>{if(!child.isDestroyed())child.show();}).catch(error=>{if(!settled){settled=true;ipcMain.removeListener('close-choice:select',select);if(!child.isDestroyed())child.destroy();reject(error);}});
-  });
-}
 function toggleWindow(){
   if(!window||window.isDestroyed()||capturing||selection)return;
   if(window.isMinimized()||!window.isVisible()){showMainWindow();return;}
@@ -99,7 +78,7 @@ function startCtrlHook(){
   try{
     const {uIOhook,UiohookKey}=require('uiohook-napi');
     const {createCtrlTap}=require('./ctrl-tap.cjs');
-    ctrlTap=createCtrlTap({ctrlCodes:[UiohookKey.Ctrl,UiohookKey.CtrlRight],trigger:()=>{if(shortcuts.full==='Ctrl'&&!capturing)void capture('full').catch(reportError);}});
+    ctrlTap=createCtrlTap({ctrlCodes:[UiohookKey.Ctrl,UiohookKey.CtrlRight],trigger:()=>{if(shortcuts.full==='Ctrl'&&!capturing)void capture('full').catch(reportCaptureError);}});
     let homeDown=false;
     const plain=e=>!e.altKey&&!e.shiftKey&&!e.metaKey;
     // Physical Home reports UiohookKey.Home; the numpad Home key reports its own code.
@@ -123,9 +102,9 @@ async function persistSettings(next){
   const {port,publicBase,modelTimeout,...saved}=next;
   const target=path.join(app.getPath('userData'),'settings.enc');
   await fs.promises.mkdir(path.dirname(target),{recursive:true});
-  const oldProtection=service.config.screenProtection !== false;
+  const oldProtection=true;
   const protectedWindows=[window,answerWindow].filter(w=>w && !w.isDestroyed());
-  try { for(const w of protectedWindows) w.setContentProtection(next.screenProtection !== false);
+  try { for(const w of protectedWindows) w.setContentProtection(true);
     await fs.promises.writeFile(target+'.tmp',safeStorage.encryptString(JSON.stringify(saved)));
     await fs.promises.rename(target+'.tmp',target);
   } catch(error) { for(const w of protectedWindows) if(!w.isDestroyed()) w.setContentProtection(oldProtection); throw error; }
@@ -134,11 +113,40 @@ async function persistSettings(next){
   service.notifySettings();
   return settingsTools.viewSettings(service.config);
 }
-function reportError(error) { window?.webContents.send('app:error', error.message || '操作失败'); }
+function reportError(error) {
+  console.error('[AnswerBridge]', error.message || '操作失败');
+  if (window && !window.isDestroyed()) window.webContents.send('app:error', error.message || '操作失败');
+}
+function captureStatus(message) {
+  if (answerWindow && !answerWindow.isDestroyed()) {
+    answerWindow.webContents.send('answer:capture-status', message);
+  }
+}
+function reportCaptureError(error) {
+  reportError(error);
+  captureStatus(error.message || '截图失败');
+}
+function displayAtCursor() {
+  return screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+}
+function captureScreens() {
+  const primary = screen.getPrimaryDisplay().id;
+  return {
+    selected: service.config.captureDisplayId ?? null,
+    displays: screen.getAllDisplays().map((display, index) => ({
+      id: display.id,
+      label: (display.label || `显示器 ${index + 1}`) + (display.id === primary ? '（主屏）' : ''),
+      size: `${display.size.width} × ${display.size.height}`
+    }))
+  };
+}
+function sendCaptureScreens() {
+  if (window && !window.isDestroyed()) window.webContents.send('desktop:capture-screens', captureScreens());
+}
 function sendAnswerUpdate(update = {}) {
   if (answerWindow && !answerWindow.isDestroyed()) {
     answerWindow.webContents.send('answer:update', {
-      ...update, protection: service.config.screenProtection !== false
+      ...update, protection: true
     });
   }
 }
@@ -148,17 +156,44 @@ function stopRealtime() {
   voiceTurns?.stop();
   voiceTurns = null;
 }
-async function openAnswerWindow() {
-  if(answerWindow && !answerWindow.isDestroyed()){if(answerWindow.isMinimized())answerWindow.restore();answerWindow.show();answerWindow.focus();return;}
-  const display=screen.getDisplayNearestPoint(screen.getCursorScreenPoint());const area=display.workArea;
-  const child=new BrowserWindow({x:Math.max(area.x,area.x+area.width-470),y:area.y+32,width:430,height:340,minWidth:300,minHeight:180,show:false,alwaysOnTop:true,skipTaskbar:false,backgroundColor:'#ffffff',title:'答桥 · 答案小窗',webPreferences:{preload:path.join(__dirname,'answer-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
+function raiseAnswer(target) {
+  target.setAlwaysOnTop(true);
+  target.showInactive();
+  target.moveTop();
+}
+function positionAnswer(target, display) {
+  const { x, y, width, height } = display.workArea;
+  const bounds = target.getBounds();
+  target.setPosition(x + Math.max(0, width - bounds.width - 24), y + Math.max(0, Math.min(32, height - bounds.height)));
+}
+async function openAnswerWindow({ followCursor = false } = {}) {
+  if (capturing) throw Error('正在截图，请完成或取消截图后再打开小窗。');
+  const display = displayAtCursor();
+  if (answerWindow && !answerWindow.isDestroyed()) {
+    if (answerWindow.isMinimized()) answerWindow.restore();
+    if (followCursor && screen.getDisplayMatching(answerWindow.getBounds()).id !== display.id) {
+      positionAnswer(answerWindow, display);
+    }
+    raiseAnswer(answerWindow);
+    if (!followCursor) answerWindow.focus();
+    return;
+  }
+  const area=display.workArea;
+  const child=new BrowserWindow({x:Math.max(area.x,area.x+area.width-470),y:area.y+32,width:430,height:340,minWidth:300,minHeight:180,show:false,alwaysOnTop:true,skipTaskbar:true,backgroundColor:'#ffffff',title:'答桥 · 答案小窗',webPreferences:{preload:path.join(__dirname,'answer-preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true}});
   answerWindow=child;
-  child.setContentProtection(service.config.screenProtection !== false);
+  child.setContentProtection(true);
   child.setMenuBarVisibility(false);
   child.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   child.webContents.on('will-navigate',event=>event.preventDefault());
   child.on('closed',()=>{if(answerWindow===child)answerWindow=null;stopRealtime();try{audioRoute?.restore()}catch(error){reportError(error)}});
-  try { await child.loadFile(path.join(__dirname,'answer.html'));if(!child.isDestroyed()){sendAnswerUpdate({ history: answerHistory.snapshot() });child.show();} }
+  try {
+    await child.loadFile(path.join(__dirname,'answer.html'));
+    if (!child.isDestroyed()) {
+      sendAnswerUpdate({ history: answerHistory.snapshot() });
+      raiseAnswer(child);
+      if (!followCursor) child.focus();
+    }
+  }
   catch(error){if(!child.isDestroyed())child.destroy();throw error;}
 }
 function imageData(image) {
@@ -175,35 +210,43 @@ async function capture(kind, remote = false) {
   if (!remote && !resolveModel(service.config, service.config.defaultProvider, true).ready) {
     throw Error('请先在软件设置中配置支持图片的回答模型。');
   }
+  const display = targetDisplay(screen.getAllDisplays(), service.config.captureDisplayId, displayAtCursor);
   capturing = true;
-  const wasVisible = window?.isVisible(); const minimized = window?.isMinimized(); const answerWasVisible=answerWindow?.isVisible();
+  const mainWasVisible = window?.isVisible() && !window.isMinimized();
+  const popup = answerWindow;
+  const answerWasVisible = popup?.isVisible() && !popup.isMinimized();
+  captureStatus('');
   try {
-    window?.hide(); if(answerWasVisible)answerWindow?.hide(); await pause(180);
-    const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: Math.round(display.size.width * display.scaleFactor), height: Math.round(display.size.height * display.scaleFactor) } });
-    const source = sources.find(s => s.display_id === String(display.id)) || (sources.length === 1 ? sources[0] : null);
-    if (!source || source.thumbnail.isEmpty()) throw new Error('无法获取当前显示器截图，请检查屏幕录制权限');
+    if (mainWasVisible) window.hide();
+    if (answerWasVisible) popup.hide();
+    const rect = process.platform === 'win32' ? screen.dipToScreenRect(null, display.bounds) : display.bounds;
+    const excludePids = [...new Set([process.pid, ...app.getAppMetrics().map(metric => metric.pid)])];
+    const thumbnail = await enhancedCapture.capture(display, rect, excludePids);
     if (kind === 'full') {
-      if (remote) return imageData(source.thumbnail);
-      sendImage(source.thumbnail);
+      if (remote) return imageData(thumbnail);
+      sendImage(thumbnail);
     }
     else {
       await new Promise((resolve, reject) => {
-        selection = { image: source.thumbnail, bounds: display.bounds, resolve, reject };
-        overlay = new BrowserWindow({ ...display.bounds, frame: false, resizable: false, movable: false, skipTaskbar: true, alwaysOnTop: true, backgroundColor: '#10131a', webPreferences: { preload: path.join(__dirname, 'selection-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
+        selection = { image: thumbnail, bounds: display.bounds, resolve, reject };
+        overlay = new BrowserWindow({ ...display.bounds, show: false, frame: false, resizable: false, movable: false, skipTaskbar: true, alwaysOnTop: true, backgroundColor: '#10131a', webPreferences: { preload: path.join(__dirname, 'selection-preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
         overlay.setMenuBarVisibility(false);
         overlay.on('closed', () => { overlay = null; const s = selection; selection = null; s?.resolve(); });
-        overlay.loadFile(path.join(__dirname, 'selection.html')).catch(reject);
+        const selector = overlay;
+        overlay.loadFile(path.join(__dirname, 'selection.html')).catch(error => {
+          reject(error);
+          if (!selector.isDestroyed()) selector.destroy();
+        });
         overlay.once('ready-to-show', () => { overlay.show(); overlay.focus(); });
       });
     }
+  } catch (error) {
+    if (remote) reportCaptureError(error);
+    throw error;
   } finally {
     capturing = false;
-    if(answerWasVisible && answerWindow && !answerWindow.isDestroyed())answerWindow.showInactive();
-    if (!window || window.isDestroyed()) return;
-    // isVisible() reports false for a minimized window too, so decide on isMinimized() first.
-    if (minimized) { window.showInactive(); window.minimize(); }
-    else if (wasVisible) window.showInactive();
+    if (mainWasVisible && window && !window.isDestroyed()) window.showInactive();
+    if (answerWasVisible && popup === answerWindow && !popup.isDestroyed()) popup.showInactive();
   }
 }
 function setupIPC() {
@@ -243,15 +286,25 @@ function setupIPC() {
   ipcMain.handle('realtime:commit', event => { if(!isAnswer(event))throw Error('未授权');return realtimeVoice?.commit() || false; });
   ipcMain.on('realtime:stop', event => { if (isAnswer(event)) stopRealtime(); });
   ipcMain.on('desktop:editing', (event, value) => { if (trusted(event.sender) && event.senderFrame === window.webContents.mainFrame) editingInput = value === true; });
-  ipcMain.on('answer:publish', (event, task) => {
-    if (trusted(event.sender) && event.senderFrame === window.webContents.mainFrame) {
-      answerHistory.addDesktop(task);
-    }
-  });
+  ipcMain.handle('records:session', async (event, options) => { verify(event); return recordStore.page(options); });
+  ipcMain.handle('records:image', async (event, options) => { verify(event); return recordStore.image(options); });
   ipcMain.handle('answer:open',async event=>{verify(event);await openAnswerWindow();});
   ipcMain.on('answer:opacity',(event,value)=>{if(event.sender!==answerWindow?.webContents||event.senderFrame!==answerWindow.webContents.mainFrame||typeof value!=='number'||!Number.isFinite(value))return;answerWindow.setOpacity(Math.max(0.6,Math.min(1,value)));});
-  ipcMain.handle('desktop:info', event => { verify(event); return { serverUrl: service.baseUrl, desktopToken: service.desktopToken, platform: process.platform, ...registerInfo() }; });
-  ipcMain.handle('desktop:capture', async (event, kind) => { verify(event); if (!['full','region'].includes(kind)) throw new Error('截图类型错误'); await capture(kind); return true; });
+  ipcMain.handle('desktop:info', event => { verify(event); return { serverUrl: service.baseUrl, desktopToken: service.desktopToken, platform: process.platform, captureScreens: captureScreens(), ...registerInfo() }; });
+  ipcMain.handle('desktop:capture-display', async (event, id) => {
+    verify(event);
+    if (id !== null && (!Number.isSafeInteger(id) || !screen.getAllDisplays().some(display => display.id === id))) {
+      throw Error('目标屏幕不可用，请重新选择。');
+    }
+    await persistSettings({ ...service.config, captureDisplayId: id });
+    return captureScreens();
+  });
+  ipcMain.handle('desktop:capture', async (event, kind) => {
+    verify(event);
+    if (!['full','region'].includes(kind)) throw new Error('截图类型错误');
+    try { await capture(kind); return true; }
+    catch (error) { reportCaptureError(error); return false; }
+  });
   ipcMain.handle('desktop:shortcuts', (event, next) => {
     verify(event); const info = registerShortcuts(next);
     fs.writeFileSync(path.join(app.getPath('userData'), 'shortcuts.json'), JSON.stringify(shortcuts)); return info;
@@ -338,7 +391,7 @@ function setupIPC() {
     overlay.close();
   });
 }
-const registerInfo = () => ({ shortcuts, status: shortcutStatus });
+const registerInfo = () => ({ shortcuts: { ...shortcuts, answer: answerShortcut }, status: shortcutStatus });
 const ownsInstance = app.requestSingleInstanceLock();
 if (!ownsInstance) {
   app.quit();
@@ -347,7 +400,7 @@ app.on('second-instance', showMainWindow);
 app.whenReady().then(async () => {
   const root = path.join(__dirname, '..');
   const {createRoute}=require('./audio-route.cjs');audioRoute=createRoute({userData:app.getPath('userData'),scriptPath:path.join(__dirname,'audio-route.ps1')});
-  try{audioRoute.restore()}catch(error){dialog.showErrorBox('恢复播放设备失败',error.message);}
+  try{audioRoute.restore()}catch(error){reportError(error);}
   const envPath = app.isPackaged ? path.join(path.dirname(process.execPath), '.env') : path.join(root, '.env');
   require('dotenv').config({ path: envPath });
   const { createService } = await import(pathToFileURL(path.join(root, 'server', 'app.mjs')));
@@ -358,15 +411,33 @@ app.whenReady().then(async () => {
   resolveModel = configTools.resolveModel;
   const config=loadConfig();const savedFile=path.join(app.getPath('userData'),'settings.enc');
   if(fs.existsSync(savedFile)){const saved=JSON.parse(safeStorage.decryptString(fs.readFileSync(savedFile)));Object.assign(config,{...saved,providers:{...config.providers,...saved.providers}});}
+  config.screenProtection = true;
+  config.strongCapture = true;
   delete config.mode;
   delete config.asr;
   let migrated=false;
   for(let index=0;index<config.skills.length;index++){const old=config.skills[index];if(old.contentFormatVersion===2)continue;try{config.skills[index]={...await settingsTools.readSkill(old.path),id:old.id,enabled:old.enabled};migrated=true;}catch{config.skills[index]={...old,issues:['旧 Skill 无法刷新，请确认原文件仍存在后点击重新加载']};}}
-  service = await createService({ config, webDir: path.join(root, 'dist'), captureScreen: () => capture('full', true) });
+  const recordDirectory = process.env.ANSWERBRIDGE_PROFILE
+    ? path.join(app.getPath('userData'), '答题记录')
+    : path.join(app.isPackaged ? path.dirname(process.execPath) : root, '答题记录');
+  recordStore = new AnswerRecordStore(recordDirectory, {
+    onError: reportError,
+    onSaved: update => { if (window && !window.isDestroyed()) window.webContents.send('records:changed', update); }
+  });
+  let recordWarning;
+  try { await answerHistory.attachStore(recordStore); } catch (error) { recordWarning = '答题记录读取失败，原文件已保留：' + error.message; }
+  service = await createService({ config, webDir: path.join(root, 'dist'), captureScreen: () => capture('full', true),
+    onTask: (task, images) => answerHistory.addDesktop(task, images), onRecordError: reportError });
+  enhancedCapture = createEnhancedCapture({
+    nativeImage: require('electron').nativeImage,
+    client: createNativeClient({ journalPath: path.join(app.getPath('userData'), 'capture-recovery.json') }),
+    getDisplays: () => screen.getAllDisplays(),
+    fallback: display => readScreenFrame(display, () => screen.getAllDisplays(), options => desktopCapturer.getSources(options))
+  });
   if(migrated)await persistSettings(config);
   window = new BrowserWindow({ show: false, width: 1260, height: 870, minWidth: 1020, minHeight: 720, backgroundColor: '#f4f6fb', title: '答桥 · AnswerBridge', webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } });
-  window.setContentProtection(config.screenProtection !== false);
-  installCloseChoice(window);
+  window.setContentProtection(true);
+  installCloseToTray(window, { canQuit: () => quitRequested || closing, hasTray: () => Boolean(tray), quit: () => app.quit() });
   window.on('closed',()=>{answerWindow?.close();window=null;});
   window.setMenuBarVisibility(false);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -383,20 +454,27 @@ app.whenReady().then(async () => {
     } catch { callback(null); }
   });
   setupIPC();
+  screen.on('display-added', sendCaptureScreens);
+  screen.on('display-removed', sendCaptureScreens);
+  screen.on('display-metrics-changed', sendCaptureScreens);
   startCtrlHook();registerShortcuts();
   await installTray(window);
   await window.loadURL(desktopUrl);
   window.show();
-}).catch(error => { dialog.showErrorBox('答桥启动失败', error.code === 'EADDRINUSE' ? '服务端口已被占用。请先退出正在运行的旧版答桥，再启动当前版本；不要同时启动备份目录中的程序。' : error.message); app.quit(); });
+  if (recordWarning) reportError(Error(recordWarning));
+}).catch(error => { reportError(Error(error.code === 'EADDRINUSE' ? '服务端口已被占用，请先退出旧版答桥。' : error.message)); app.quit(); });
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => tray?.destroy());
+app.on('will-quit', () => { stopWindowPrivacy(); tray?.destroy(); });
 app.on('before-quit', event => {
   quitRequested = true;
-  try{audioRoute?.restore()}catch(error){dialog.showErrorBox('恢复播放设备失败',error.message);}
+  try{audioRoute?.restore()}catch(error){reportError(error);}
   globalShortcut.unregisterAll();
   keyboardHook?.stop();keyboardHook=null;ctrlTap?.reset();
   if (!service || closing) return; event.preventDefault(); closing = true;
-  overlay?.close(); service.close().finally(() => app.quit());
+  stopRealtime();
+  overlay?.close();
+  Promise.allSettled([service.close(), enhancedCapture?.close()]).then(() => recordStore?.close())
+    .catch(reportError).finally(() => app.quit());
 });
 
 }

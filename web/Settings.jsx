@@ -1,5 +1,6 @@
 import React,{useEffect,useState}from'react';
 import RealtimeSettings from './RealtimeSettings.jsx';
+import StrongCaptureSettings from './StrongCaptureSettings.jsx';
 export const providerNames={doubao:'豆包',deepseek:'DeepSeek',opencodego:'OpenCode Go',custom:'自定义接口'};
 export default function Settings({initialSection,onClose,onSaved}){
  const [section,setSection]=useState(initialSection || "voice");
@@ -33,8 +34,9 @@ export default function Settings({initialSection,onClose,onSaved}){
  <details><summary>高级：对话记忆</summary><label>对话上下文<select aria-label="对话上下文轮数" value={draft.contextTurns} onChange={e=>edit('contextTurns',Number(e.target.value))}><option value={0}>不携带上下文</option><option value={2}>最近 2 轮</option><option value={4}>最近 4 轮</option><option value={6}>最近 6 轮（推荐）</option><option value={10}>最近 10 轮</option><option value={20}>最近 20 轮</option></select></label><p className="hint">用于理解追问；保留的轮数越多，请求通常越慢、费用也可能越高。</p></details>
  <h2>回答润色 Skill</h2><p className="hint">加载 SKILL.md 及其引用的本地 Markdown 参考资料，用于个人背景、回答方法与润色。保存文档快照；原文件更新后点击重新加载。批量导入默认不勾选。</p><div className="provider-tabs"><button className="secondary" disabled={busy} onClick={()=>work(async()=>{const skills=await window.desktop.importSkills('files');edit('skills',skills);setNote('Skill 已导入，勾选后保存设置');})}>加载 Skill 文件</button><button className="secondary" disabled={busy} onClick={()=>work(async()=>{const skills=await window.desktop.importSkills('folder');edit('skills',skills);setNote('目录中的 Skill 已导入，勾选后保存设置');})}>加载技能目录</button></div>
  <div className="skills-list">{draft.skills.length===0?<p className="hint">尚未加载 Skill</p>:draft.skills.map(s=><div className="skill-row" key={s.id}><label><input type="checkbox" checked={s.enabled} onChange={e=>edit('skills',draft.skills.map(x=>x.id===s.id?{...x,enabled:e.target.checked}:x))}/><strong>{s.name}</strong><small>{s.path}</small><small>正文＋{s.referenceCount||0} 份参考资料 · {s.characters} 字符</small>{s.issues?.map((issue,i)=><small className="error-inline" key={i}>{issue}</small>)}</label><div><button className="text-button" disabled={busy} onClick={()=>work(async()=>{const skills=await window.desktop.refreshSkill(s.id);edit('skills',skills);setNote('Skill 和引用资料已重新加载');})}>重新加载</button><button className="text-button" onClick={()=>edit('skills',draft.skills.filter(x=>x.id!==s.id))}>移除</button></div></div>)}</div>
- <h2>共享屏幕保护</h2><label className="check"><input type="checkbox" checked={draft.screenProtection!==false} onChange={e=>edit('screenProtection',e.target.checked)}/> 共享屏幕时隐藏答桥窗口</label><p className="hint">开启后，Windows 会尝试让答桥窗口不出现在屏幕共享或录屏中，你仍可在本机查看。效果因共享软件和采集方式而异，请先用另一台设备确认；手机浏览器或其他窗口中的答案不受此保护。关闭后点击保存生效。</p>
- <h2>窗口与截图快捷键</h2><p className="shortcut-help"><kbd>Home</kbd> 显示或收起窗口　<kbd>Ctrl</kbd> 单独按下并松开：全屏截图　<kbd>Alt+D</kbd> 框选截图</p><p className="hint">Ctrl+C、Ctrl+V 等组合键不会触发全屏截图；Home 与其他键组合时也不会收起窗口，不会影响在浏览器等应用中的正常使用。设置对下一条回答生效；已在进行的语音采集请停止后重新开始。</p>
+ <h2>共享屏幕保护</h2><p className="hint">已默认启用，覆盖主窗口、答案小窗和框选层，无需设置。最小化或关闭主窗会收回托盘；从托盘菜单选择“直接退出”结束程序。共享软件的采集方式可能影响保护效果。</p>
+ <StrongCaptureSettings/>
+ <h2>窗口与截图快捷键</h2><p className="shortcut-help"><kbd>Home</kbd> 显示或收起主窗　<kbd>Ctrl</kbd> 全屏截图　<kbd>Alt+D</kbd> 框选截图　<kbd>Alt+Shift+A</kbd> 召回答案小窗</p>
  </>}
  <div className="settings-footer"><span role="status">{error?error:note||(section==="voice"?"保存后，下次开始实时语音时生效。":"密钥加密保存在本机。")}</span><button className="primary" disabled={busy} onClick={()=>work(async()=>{const saved=await window.desktop.saveSettings(draft);await onSaved(saved);onClose();})}>保存并应用</button></div></>}</section></div>;
 }

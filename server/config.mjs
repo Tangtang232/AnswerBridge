@@ -14,7 +14,7 @@ export function loadConfig(env = process.env) {
       opencodego: { key: env.OPENCODE_GO_API_KEY || '', base: env.OPENCODE_GO_BASE_URL || 'https://opencode.ai/inference/go/openai/v1', modelsUrl: env.OPENCODE_GO_MODELS_URL || 'https://opencode.ai/inference/go/v1/models', model: env.OPENCODE_GO_MODEL || '', protocol:'chat' },
       custom: { key:'',base:'https://api.example.com/v1',model:'',protocol:'chat' }
     },
-    skills: [], visionMode: 'shared', screenProtection: true, realtime:{key:'',inputLabel:'CABLE Output (VB-Audio Virtual Cable)',outputLabel:'',prompt:''},
+    skills: [], visionMode: 'shared', screenProtection: true, strongCapture: true, realtime:{key:'',inputLabel:'CABLE Output (VB-Audio Virtual Cable)',outputLabel:'',prompt:''},
     visionProvider: ['doubao','deepseek','opencodego','custom'].includes(env.VISION_PROVIDER) ? env.VISION_PROVIDER : 'doubao',
     visionModel: env.VISION_MODEL || env.DOUBAO_VISION_MODEL || env.DOUBAO_MODEL || ''
   };
@@ -38,5 +38,5 @@ export function resolveModel(config, requestedProvider, image = false) {
 }
 
 export function publicConfig(c) {
-  return { defaultProvider: c.defaultProvider, screenProtection:c.screenProtection !== false, visionMode:c.visionMode||'shared', visionProvider:c.visionProvider, visionModel:c.visionModel, skillCount:(c.skills||[]).filter(s=>s.enabled).length, visionReady: resolveModel(c, c.defaultProvider, true).ready, providers: Object.fromEntries(Object.entries(c.providers).map(([k, p]) => [k, { ready: !!(p.key && p.model), hasKey:!!p.key, model: p.model }])) };
+  return { defaultProvider: c.defaultProvider, screenProtection:true, visionMode:c.visionMode||'shared', visionProvider:c.visionProvider, visionModel:c.visionModel, skillCount:(c.skills||[]).filter(s=>s.enabled).length, visionReady: resolveModel(c, c.defaultProvider, true).ready, providers: Object.fromEntries(Object.entries(c.providers).map(([k, p]) => [k, { ready: !!(p.key && p.model), hasKey:!!p.key, model: p.model }])) };
 }

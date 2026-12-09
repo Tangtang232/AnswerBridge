@@ -2,39 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Settings, { providerNames } from './Settings.jsx';
 import MultiCapture from './MultiCapture.jsx';
+import Answers from './Answers.jsx';
+import SessionRecords from './SessionRecords.jsx';
 import './style.css';
 import './workspace.css';
 
 const mobile = location.pathname === '/m';
-const statusLabels = { queued: '等待中', generating: '正在回答', done: '已完成', error: '失败' };
-const sourceLabels = { screenshot: '▧ 截图', voice: '◉ 语音', text: '⌨ 文字' };
-
-function Answers({ tasks, busy, connected, retry }) {
-  return <div className="answers">
-    {tasks.length === 0 && <div className="empty">
-      <h3>答案会显示在这里</h3>
-      <p>{mobile ? '可以从手机发起截图。' : '截图或输入问题即可开始，手机连接可选。'}</p>
-    </div>}
-    {[...tasks].reverse().map(task => <article className="answer" key={task.id}>
-      <div className="meta">
-        <span>{sourceLabels[task.source]}{task.imageCount > 1 && ` · ${task.imageCount} 张`} · {providerNames[task.provider] || task.provider}</span>
-        <span className={task.status === 'generating' ? 'accent' : ''}>{statusLabels[task.status]}</span>
-      </div>
-      <h3>{task.question}</h3>
-      <div className="answer-text">
-        {task.answer || (task.status === 'error' ? '' : task.status === 'queued' ? '等待处理…' : '正在准备答案…')}
-        {task.status === 'generating' && <span className="cursor" />}
-      </div>
-      {task.error && <p className="error-inline">{task.error}</p>}
-      {!mobile && task.source === 'screenshot' && task.status === 'error' && <div>
-        <button className="secondary" disabled={busy || !connected} onClick={() => retry(task)}>重试截图回答</button>
-        <small> 截图在本机内存保留 2 分钟。重试可能产生费用。</small>
-      </div>}
-      <footer>{new Date(task.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</footer>
-    </article>)}
-  </div>;
-}
-
 function Pairing({ connected, online, config, base, refresh, pair, busy, clear }) {
   const [open, setOpen] = useState(false);
   const networks = config?.networkUrls ?? [];
@@ -76,12 +49,14 @@ function App() {
   const [base, setBase] = useState('');
   const [pair, setPair] = useState(null);
   const [pairBusy, setPairBusy] = useState(false);
+  const [captureScreens, setCaptureScreens] = useState(null);
+  const [switchingScreen, setSwitchingScreen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [settings, setSettings] = useState(null);
   const [batch, setBatch] = useState(false);
   const session = useRef();
   const desktop = useRef();
-  const previousTasks = useRef(new Map());
+  const [captureImages, setCaptureImages] = useState({});
 
   async function request(route, body, token = desktop.current?.desktopToken) {
     const result = await fetch((desktop.current?.serverUrl ?? '') + route, {
@@ -95,7 +70,7 @@ function App() {
   }
 
   useEffect(() => {
-    let active = true, socket, reconnect, offCapture, offError, offSettings;
+    let active = true, socket, reconnect, offCapture, offError, offSettings, offScreens;
     function connect(credentials) {
       if (!active) return;
       session.current = credentials;
@@ -139,6 +114,7 @@ function App() {
         if (!window.desktop) throw Error('请使用答桥桌面程序。');
         const info = await window.desktop.getInfo();
         desktop.current = info; setInfo(info);
+        setCaptureScreens(info.captureScreens);
         const config = await request('/api/config');
         setConfig(config); setBase(config.publicBase || config.networkUrls[0]?.url || info.serverUrl);
         const { sessionId } = await request('/api/sessions', {});
@@ -146,28 +122,23 @@ function App() {
         offCapture = window.desktop.onCapture(({ image }) => void runTask('tasks', { image, question: '请识别并解答截图中的问题。' }));
         offError = window.desktop.onError(setError);
         offSettings = window.desktop.onRealtimeSettings(() => setSettings('voice'));
+        offScreens = window.desktop.onCaptureScreens(setCaptureScreens);
       }
     }
     void init().catch(e => setError(e.message));
-    return () => { active = false; clearTimeout(reconnect); socket?.close(); offCapture?.(); offError?.(); offSettings?.(); };
+    return () => { active = false; clearTimeout(reconnect); socket?.close(); offCapture?.(); offError?.(); offSettings?.(); offScreens?.(); };
   }, []);
 
-  useEffect(() => {
-    if (mobile || !window.desktop) return;
-    const current = new Map();
-    for (const task of tasks) {
-      current.set(task.id, task);
-      if (previousTasks.current.get(task.id) !== task) window.desktop.publishAnswer(task);
-    }
-    previousTasks.current = current;
-  }, [tasks]);
 
   async function runTask(action, body) {
     const current = session.current;
     if (!current) return;
     setBusy(true); setError('');
     try {
-      await request(`/api/sessions/${current.sessionId}/${action}`, body, current.token);
+      const result = await request(`/api/sessions/${current.sessionId}/${action}`, body, current.token);
+      if (action === 'tasks' && (body.image || body.images?.length)) {
+        setCaptureImages(previous => Object.fromEntries([...Object.entries(previous), [result.id, body.images || [body.image]]].slice(-20)));
+      }
       if (action === 'tasks' && !body.image) setQuestion('');
       if (action === 'capture') setNotice('电脑截图已提交。');
     } catch (e) { setError(e.message); }
@@ -183,10 +154,20 @@ function App() {
     } catch (e) { setError(e.message); }
     finally { setPairBusy(false); }
   }
+  async function chooseCaptureScreen(value) {
+    setSwitchingScreen(true);
+    setError('');
+    try { setCaptureScreens(await window.desktop.setCaptureDisplay(value === '' ? null : Number(value))); }
+    catch (error) { setError(error.message); }
+    finally { setSwitchingScreen(false); }
+  }
 
   const currentModel = config?.providers?.[config.defaultProvider];
   const visionReady = Boolean(config?.visionReady);
-  const answers = <Answers tasks={tasks} busy={busy} connected={connected} retry={task => runTask(`tasks/${task.id}/retry`, {})} />;
+  const screens = captureScreens?.displays || [];
+  const selectedScreen = captureScreens?.selected ?? '';
+  const screenMissing = selectedScreen !== '' && !screens.some(screen => screen.id === selectedScreen);
+  const answers = <Answers tasks={tasks} mobile={mobile} busy={busy} connected={connected} retry={task => runTask(`tasks/${task.id}/retry`, {})} />;
   return <div className={mobile ? 'app mobile' : 'app'}>
     <header>
       <div className="brand"><b className="logo">答</b><div><strong>答桥 <small>AnswerBridge</small></strong><p>{mobile ? '同步答案' : '桌面工作台'}</p></div></div>
@@ -199,7 +180,7 @@ function App() {
         <h1>查看答案</h1>
         <button className="primary full remote-capture" disabled={!connected || !visionReady || busy || batch} onClick={() => runTask('capture', {})}>{busy ? '正在截取电脑屏幕…' : '截取电脑全屏并回答'}</button>
         <button className="secondary full multi-trigger" disabled={!connected || !visionReady || busy || batch} onClick={() => setBatch(true)}>多图提问</button>
-        <p className="hint">{connected && !visionReady ? '请先在电脑端配置支持图片的回答模型。' : '截取电脑鼠标所在的屏幕。'}</p>
+        <p className="hint">{connected && !visionReady ? '请先在电脑端配置支持图片的回答模型。' : '使用电脑端选定的截图屏幕。'}</p>
       </section>
       {batch && <MultiCapture credentials={session.current} connected={connected} onClose={() => setBatch(false)} onSubmitted={count => {
         setBatch(false); setNotice(`已提交 ${count} 张截图。`);
@@ -211,14 +192,21 @@ function App() {
         <div className="panel workspace-toolbar">
           <div><h1>提问工作台</h1><p className={`model-indicator ${currentModel?.ready ? 'ready' : ''}`}>{currentModel?.ready ? `${providerNames[config.defaultProvider]} · ${currentModel.model}` : '回答模型待配置'}</p></div>
           <div className="workspace-actions">
-            <button className="primary" onClick={() => window.desktop.openAnswerWindow().catch(e => setError(e.message))}>打开答案小窗</button>
+            <button className="primary" title={info?.status.answer ? '召回快捷键：Alt+Shift+A' : undefined} onClick={() => window.desktop.openAnswerWindow().catch(e => setError(e.message))}>打开答案小窗</button>
             <button className="secondary" onClick={() => setSettings('voice')}>软件设置</button>
           </div>
         </div>
         <div className="input-grid">
           <section className="panel screenshot-panel">
             <div className="section-title"><h2>截图提问</h2><span className="muted">Home 收起主窗</span></div>
-            <div className="screenshot-actions">{['full', 'region'].map(kind => <button key={kind} className="capture-button" disabled={!connected} onClick={() => {
+            {(screens.length > 1 || screenMissing) && <label className="capture-screen-picker">截图屏幕
+              <select aria-label="截图屏幕" value={selectedScreen} disabled={switchingScreen} onChange={event => void chooseCaptureScreen(event.target.value)}>
+                <option value="">跟随鼠标</option>
+                {screens.map(screen => <option key={screen.id} value={screen.id}>{screen.label} · {screen.size}</option>)}
+                {screenMissing && <option value={selectedScreen} disabled>原屏幕已断开</option>}
+              </select>
+            </label>}
+            <div className="screenshot-actions">{['full', 'region'].map(kind => <button key={kind} className="capture-button" disabled={!connected || switchingScreen} onClick={() => {
               if (!visionReady) setSettings('model');
               else void window.desktop.capture(kind).catch(e => setError(e.message));
             }}><span>{kind === 'full' ? '▣ 全屏截图' : '⌗ 框选截图'}</span><kbd>{info?.shortcuts[kind]?.replace('CommandOrControl', 'Ctrl') || '—'}</kbd>
@@ -236,8 +224,7 @@ function App() {
             </button></div>
           </section>
         </div>
-        <div className="section-title history-title"><h2>本次会话</h2><span className="muted">{tasks.length} 个问题</span></div>
-        {answers}
+        <SessionRecords tasks={tasks} localImages={captureImages} busy={busy} connected={connected} retry={task => runTask(`tasks/${task.id}/retry`, {})}/>
       </div>
     </main>}
     {settings && <Settings initialSection={settings} onClose={() => setSettings(null)} onSaved={async () => {

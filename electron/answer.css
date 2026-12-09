@@ -64,3 +64,4 @@ button:focus-visible, main:focus-visible, input:focus-visible { outline: 2px sol
 .answer-card { border-color: #dce6df; border-radius: 10px; padding: 10px 12px; }
 .answer-question { color: #435e55; font-weight: 600; }
 .answer-text { line-height: 1.65; }
+.capture-status { padding: 7px 12px; color: #8c392a; background: #fff2e6; font-size: 12px; }
